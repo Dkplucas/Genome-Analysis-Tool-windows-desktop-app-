@@ -203,7 +203,7 @@ make html
 
 ## License
 
-[Specify your license here - MIT, GPL, etc.]
+N/A
 
 ## Contributing
 
@@ -216,9 +216,8 @@ make html
 ## Support
 
 For issues and questions:
-- GitHub Issues: [Link to issues]
-- Documentation: [Link to wiki/docs]
-- Email: [Support email]
+- GitHub Issues: dossoukponganfleming@gmail.com
+- Email: dossoukponganfleming@gmail.com
 
 ## Changelog
 
