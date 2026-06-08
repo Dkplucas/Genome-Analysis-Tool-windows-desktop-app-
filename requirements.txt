@@ -1,0 +1,11 @@
+# Genome Analysis Suite - Python Dependencies
+# Core GUI Framework
+PyQt5>=5.15.0
+PyQtWebEngine>=5.15.0
+
+# Data Processing & Visualization
+plotly>=5.0.0
+openpyxl>=3.0.0
+
+# Optional: PyInstaller (for packaging as standalone executable)
+# pyinstaller>=5.0.0
