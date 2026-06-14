@@ -736,6 +736,8 @@ class SidebarWidget(QWidget):
     refreshDashboard = pyqtSignal()
     exportCSV        = pyqtSignal()
     exportExcel      = pyqtSignal()
+    searchSequence   = pyqtSignal(str)           # search term
+    highlightMotifRequested = pyqtSignal(str)   # motif term
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -841,6 +843,31 @@ class SidebarWidget(QWidget):
 
         layout.addWidget(self._sep())
 
+        # ---- Search & Highlight ----
+        layout.addWidget(self._sec_label("SEARCH & HIGHLIGHT"))
+        
+        self.search_id_input = QLineEdit()
+        self.search_id_input.setPlaceholderText("Search by Sequence ID")
+        self.search_id_input.setClearButtonEnabled(True)
+        layout.addWidget(self.search_id_input)
+        
+        btn_search_id = QPushButton("🔍  Jump to Sequence")
+        btn_search_id.clicked.connect(self.searchSequenceID)
+        layout.addWidget(btn_search_id)
+        
+        layout.addWidget(self._sep())
+        
+        self.highlight_motif_input = QLineEdit()
+        self.highlight_motif_input.setPlaceholderText("Motif to highlight (e.g. ATG)")
+        self.highlight_motif_input.setClearButtonEnabled(True)
+        layout.addWidget(self.highlight_motif_input)
+        
+        self.btn_highlight = QPushButton("✨  Highlight in Sequence")
+        self.btn_highlight.clicked.connect(self._on_highlight_button_clicked)
+        layout.addWidget(self.btn_highlight)
+
+        layout.addWidget(self._sep())
+
         # ---- Export ----
         layout.addWidget(self._sec_label("EXPORT"))
         self.btn_export_csv = QPushButton("⬇  Export CSV")
@@ -927,6 +954,18 @@ class SidebarWidget(QWidget):
     @property
     def max_gc(self) -> float:
         return self.spin_max_gc.value()
+
+    def searchSequenceID(self):
+        """Emit signal to search for sequence by ID."""
+        search_term = self.search_id_input.text().strip()
+        if search_term:
+            self.searchSequence.emit(search_term)
+
+    def _on_highlight_button_clicked(self):
+        """Emit signal to highlight motif in displayed sequence."""
+        motif_term = self.highlight_motif_input.text().strip()
+        if motif_term:
+            self.highlightMotifRequested.emit(motif_term)
 
 
 # ===========================================================================
@@ -1041,6 +1080,17 @@ class ResultsTableWidget(QWidget):
         self.table.setRowCount(0)
         self.count_label.setText("0 sequences")
 
+    def jump_to_sequence_id(self, seq_id: str) -> bool:
+        """Jump to and select row with matching sequence ID. Returns True if found."""
+        seq_id_lower = seq_id.lower()
+        for row_idx, result in self._row_map.items():
+            if result.record.seq_id.lower() == seq_id_lower:
+                self.table.setCurrentCell(row_idx, 0)
+                self.table.scrollToItem(self.table.item(row_idx, 0), QAbstractItemView.EnsureVisible)
+                self._on_row_changed()
+                return True
+        return False
+
 
 # ===========================================================================
 # SEQUENCE VIEWER WIDGET
@@ -1051,6 +1101,8 @@ class SequenceViewerWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._current_result: Optional[AnalysisResult] = None
+        self._current_highlight_motif: str = ""
         self._build_ui()
 
     def _build_ui(self):
@@ -1103,7 +1155,37 @@ class SequenceViewerWidget(QWidget):
 
         layout.addStretch()
 
-    def display(self, result: AnalysisResult):
+    def _highlight_text(self, text: str, motif: str) -> str:
+        """Highlight all occurrences of motif in text with HTML."""
+        if not motif or not text:
+            return text
+        
+        motif_upper = motif.upper()
+        text_upper = text.upper()
+        highlighted = text
+        
+        # Count matches first
+        match_count = text_upper.count(motif_upper)
+        
+        if match_count == 0:
+            return text
+        
+        # Replace all occurrences with highlighted version
+        import re
+        # Use regex for case-insensitive replacement
+        pattern = re.compile(re.escape(motif), re.IGNORECASE)
+        highlighted = pattern.sub(
+            lambda m: f"<span style='background-color: #FFD700; color: #000000; font-weight: bold;'>{m.group()}</span>",
+            text
+        )
+        
+        return f"<pre style='white-space: pre-wrap; word-wrap: break-word;'>{highlighted}</pre>"
+
+    def display(self, result: AnalysisResult, highlight_motif: str = ""):
+        """Display sequence result with optional motif highlighting."""
+        self._current_result = result
+        self._current_highlight_motif = highlight_motif
+        
         r = result.record
         self._meta_labels["ID"].setText(r.seq_id)
         self._meta_labels["File"].setText(r.source_file)
@@ -1111,9 +1193,20 @@ class SequenceViewerWidget(QWidget):
         self._meta_labels["GC Content"].setText(f"{result.gc_content:.2f} %")
         self._meta_labels["Type"].setText(r.file_type)
 
-        self._seq_box.setPlainText(r.sequence)
-        self._rc_box.setPlainText(result.reverse_complement)
+        # Display original sequence with highlighting if needed
+        if highlight_motif:
+            self._seq_box.setHtml(self._highlight_text(r.sequence, highlight_motif))
+        else:
+            self._seq_box.setPlainText(r.sequence)
+        
+        # Display reverse complement with highlighting if needed
+        if highlight_motif:
+            self._rc_box.setHtml(self._highlight_text(result.reverse_complement, highlight_motif))
+        else:
+            self._rc_box.setPlainText(result.reverse_complement)
+        
         self._prot_box.setPlainText(result.protein_sequence)
+        
         if result.motif_positions:
             self._motif_box.setPlainText(
                 ", ".join(str(p) for p in result.motif_positions)
@@ -1123,10 +1216,17 @@ class SequenceViewerWidget(QWidget):
             self._motif_box.setPlainText("No motif hits")
 
     def clear(self):
+        self._current_result = None
+        self._current_highlight_motif = ""
         for attr in ("_seq_box", "_rc_box", "_prot_box", "_motif_box"):
             getattr(self, attr).clear()
         for lbl in self._meta_labels.values():
             lbl.setText("—")
+
+    def highlight_motif(self, motif: str):
+        """Re-display current result with motif highlighted."""
+        if self._current_result:
+            self.display(self._current_result, motif)
 
 
 # ===========================================================================
@@ -1341,6 +1441,8 @@ class MainWindow(QMainWindow):
         sb.refreshDashboard.connect(self._on_refresh_dashboard)
         sb.exportCSV.connect(self._on_export_csv)
         sb.exportExcel.connect(self._on_export_excel)
+        sb.searchSequence.connect(self._on_search_sequence)
+        sb.highlightMotifRequested.connect(self._on_highlight_motif)
 
         self.results_tab.rowSelected.connect(self._on_row_selected)
 
@@ -1471,6 +1573,48 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.viewer_tab)
 
     # ------------------------------------------------------------------
+    # Search & Highlight
+    # ------------------------------------------------------------------
+    @pyqtSlot(str)
+    def _on_search_sequence(self, seq_id: str):
+        """Jump to sequence with matching ID in results table."""
+        if not self._results:
+            QMessageBox.information(self, "No Data", "Run an analysis first.")
+            return
+        
+        found = self.results_tab.jump_to_sequence_id(seq_id)
+        if found:
+            self.status_bar.showMessage(f"Found sequence: {seq_id}")
+            self.tabs.setCurrentWidget(self.results_tab)
+        else:
+            QMessageBox.information(
+                self, "Not Found",
+                f"Sequence ID '{seq_id}' not found in results.\n"
+                "Please check the spelling and try again."
+            )
+
+    @pyqtSlot(str)
+    def _on_highlight_motif(self, motif: str):
+        """Highlight motif in currently displayed sequence."""
+        if not self._results:
+            QMessageBox.information(self, "No Data", "Run an analysis first.")
+            return
+        
+        # Validate motif
+        ok, msg = BioinformaticsEngine.validate_sequence(motif)
+        if not ok:
+            QMessageBox.warning(
+                self, "Invalid Motif",
+                f"Motif validation failed:\n{msg}"
+            )
+            return
+        
+        # Update current viewer to highlight
+        self.viewer_tab.highlight_motif(motif)
+        self.status_bar.showMessage(f"Highlighting motif: {motif.upper()}")
+        self.tabs.setCurrentWidget(self.viewer_tab)
+
+    # ------------------------------------------------------------------
     # Export
     # ------------------------------------------------------------------
     def _export_rows(self) -> List[Dict]:
@@ -1488,6 +1632,17 @@ class MainWindow(QMainWindow):
             for r in self._results
         ]
 
+    def _export_basic_rows(self) -> List[Dict]:
+        """Export only required fields: ID, Length, GC Content."""
+        return [
+            {
+                "Sequence ID": r.record.seq_id,
+                "Length (bp)": r.length,
+                "GC Content (%)": round(r.gc_content, 2),
+            }
+            for r in self._results
+        ]
+
     def _on_export_csv(self):
         if not self._results:
             QMessageBox.information(self, "No Data", "Run an analysis first.")
@@ -1497,13 +1652,29 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        rows = self._export_rows()
+        rows = self._export_basic_rows()
         try:
             with open(path, 'w', newline='', encoding='utf-8') as fh:
                 writer = csv.DictWriter(fh, fieldnames=rows[0].keys())
                 writer.writeheader()
                 writer.writerows(rows)
-            self.status_bar.showMessage(f"Exported {len(rows)} rows to {path}")
+                
+                # Add summary statistics
+                fh.write("\n\n# Summary Statistics\n")
+                total_sequences = len(self._results)
+                avg_length = sum(r.length for r in self._results) / total_sequences if total_sequences > 0 else 0
+                
+                fh.write(f"Total Sequences,{total_sequences}\n")
+                fh.write(f"Average Length (bp),{avg_length:.2f}\n")
+                fh.write(f"Min Length (bp),{min(r.length for r in self._results) if self._results else 0}\n")
+                fh.write(f"Max Length (bp),{max(r.length for r in self._results) if self._results else 0}\n")
+                fh.write(f"Average GC Content (%),{sum(r.gc_content for r in self._results) / total_sequences if total_sequences > 0 else 0:.2f}\n")
+                
+            self.status_bar.showMessage(f"Exported {len(rows)} sequences to {path}")
+            QMessageBox.information(
+                self, "Export Successful",
+                f"Exported {len(rows)} sequences with summary statistics to:\n{path}"
+            )
         except OSError as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
 
@@ -1523,9 +1694,11 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        rows = self._export_rows()
+        rows = self._export_basic_rows()
         try:
             wb = openpyxl.Workbook()
+            
+            # Sheet 1: Results
             ws = wb.active
             ws.title = "Results"
 
@@ -1551,8 +1724,43 @@ class MainWindow(QMainWindow):
                 )
                 ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 60)
 
+            # Sheet 2: Summary Statistics
+            ws_summary = wb.create_sheet("Summary")
+            summary_header_fill = PatternFill("solid", fgColor="238636")
+            summary_header_font = XlFont(bold=True, color="ffffff")
+            
+            summary_data = [
+                ("Metric", "Value"),
+                ("Total Sequences", len(self._results)),
+                ("Average Length (bp)", round(sum(r.length for r in self._results) / len(self._results), 2)),
+                ("Min Length (bp)", min(r.length for r in self._results) if self._results else 0),
+                ("Max Length (bp)", max(r.length for r in self._results) if self._results else 0),
+                ("Average GC Content (%)", round(sum(r.gc_content for r in self._results) / len(self._results), 2)),
+                ("Min GC Content (%)", round(min(r.gc_content for r in self._results), 2) if self._results else 0),
+                ("Max GC Content (%)", round(max(r.gc_content for r in self._results), 2) if self._results else 0),
+            ]
+            
+            for row_idx, (metric, value) in enumerate(summary_data, 1):
+                cell_metric = ws_summary.cell(row=row_idx, column=1, value=metric)
+                cell_value = ws_summary.cell(row=row_idx, column=2, value=value)
+                
+                if row_idx == 1:  # Header row
+                    cell_metric.font = summary_header_font
+                    cell_metric.fill = summary_header_fill
+                    cell_metric.alignment = Alignment(horizontal="center")
+                    cell_value.font = summary_header_font
+                    cell_value.fill = summary_header_fill
+                    cell_value.alignment = Alignment(horizontal="center")
+            
+            ws_summary.column_dimensions['A'].width = 25
+            ws_summary.column_dimensions['B'].width = 20
+
             wb.save(path)
-            self.status_bar.showMessage(f"Exported {len(rows)} rows to {path}")
+            self.status_bar.showMessage(f"Exported {len(rows)} sequences to {path}")
+            QMessageBox.information(
+                self, "Export Successful",
+                f"Exported {len(rows)} sequences with summary statistics to:\n{path}"
+            )
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
 
